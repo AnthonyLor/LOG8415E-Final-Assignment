@@ -1,0 +1,5 @@
+*.pem
+venv/
+.venv/
+.env
+.DS_Store
