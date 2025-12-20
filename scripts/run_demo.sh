@@ -31,18 +31,22 @@ set +a
 $PYTHON_BIN "$SCRIPTS_DIR/boto_up.py"
 
 echo "=============================="
-echo "Provisioning completed!"
+echo "STEP 2: Waiting 60s for EC2s to initialize SSH access..."
+echo "=============================="
+sleep 60
+
+echo "=============================="
+echo "STEP 3: Installing MySQL + Sakila + Sysbench (manager + 2 workers)"
 echo "=============================="
 
-GK_IP_FILE="$SCRIPTS_DIR/gatekeeper_ip.txt"
-GATEKEEPER_PORT="${GATEKEEPER_PORT:-8080}"
-
-if [ -f "$GK_IP_FILE" ]; then
-  GK_IP="$(tr -d $'\r\n' < "$GK_IP_FILE")"
-  echo ""
-  echo "Gatekeeper public IP:"
-  echo "  http://$GK_IP:$GATEKEEPER_PORT"
-  echo ""
-else
-  echo "Gatekeeper IP file not found ($GK_IP_FILE)."
+if [ ! -f "$SCRIPTS_DIR/setup_mysql_sakila_sysbench.sh" ]; then
+  echo "Missing script: $SCRIPTS_DIR/setup_mysql_sakila_sysbench.sh"
+  exit 1
 fi
+
+chmod +x "$SCRIPTS_DIR/setup_mysql_sakila_sysbench.sh"
+"$SCRIPTS_DIR/setup_mysql_sakila_sysbench.sh"
+
+echo "=============================="
+echo "Provisioning + DB setup completed!"
+echo "=============================="

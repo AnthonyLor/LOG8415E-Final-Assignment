@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
 """
-boto_up.py — Provision EC2 instances for LOG8415E Final Assignment (Proxy + Gatekeeper + MySQL cluster)
-
-This version assumes you will deploy software later using:
-- deploy_gatekeeper.sh, deploy_proxy.sh, deploy_mysql_manager.sh, deploy_mysql_workers.sh, etc.
-So this script ONLY provisions infrastructure + writes an inventory file.
+boto_up.py — Provision EC2 instances for LOG8415E Final Assignment (Gatekeeper + Proxy + MySQL cluster)
+WITH a NAT Gateway so PRIVATE instances (Proxy/MySQL) can apt-get / curl without being public.
 
 Creates:
-- 1x t2.large  Gatekeeper  (public)
-- 1x t2.large  Proxy       (private by default)
-- 1x t2.micro  MySQL manager (private)
-- 2x t2.micro  MySQL workers (private)
+- Public subnet: reuses ONE default subnet (already has IGW route in default VPC) for Gatekeeper + NAT Gateway
+- Private subnet: NEW subnet (no public IP mapping) for Proxy + MySQL nodes
+- NAT Gateway (in public subnet) + private route table (0.0.0.0/0 -> NAT)
 
-Security groups:
-- Gatekeeper SG: inbound Gatekeeper port from 0.0.0.0/0 + SSH from SSH_CIDR
-- Proxy SG: inbound Proxy port ONLY from Gatekeeper SG + SSH from SSH_CIDR (for debugging)
-- MySQL SG: inbound 3306 ONLY from Proxy SG + 3306 from itself (replication) + SSH from SSH_CIDR (debug)
+Instances:
+- 1x t2.large  Gatekeeper   (public subnet, public IP)
+- 1x t2.large  Proxy        (private subnet, no public IP)
+- 1x t2.micro  MySQL manager(private subnet, no public IP)
+- 2x t2.micro  MySQL workers(private subnet, no public IP)
 
 Outputs:
 - scripts/inventory.json
@@ -29,27 +26,28 @@ Optional env:
 - SSH_CIDR (default "0.0.0.0/0")  # better: yourIP/32
 - GATEKEEPER_PORT (default 8080)
 - PROXY_PORT (default 9000)
-- PRIVATE_INSTANCES_PUBLIC_IP (default "false")
-    If "true", Proxy/MySQL get public IPs too (easier deployment, less secure).
+
+IMPORTANT:
+- NAT Gateway costs money while running. Remember to delete it in boto_down.py.
 """
 
 import json
 import os
 import time
+import ipaddress
 from pathlib import Path
 
 import boto3
+from botocore.exceptions import ClientError
 
+# Use region from env/credentials chain (same as AWS CLI)
 ec2 = boto3.client("ec2")
 ssm = boto3.client("ssm")
 
 
-def env_bool(name: str, default: bool = False) -> bool:
-    v = os.environ.get(name)
-    if v is None:
-        return default
-    return v.strip().lower() in {"1", "true", "yes", "y", "on"}
-
+# --------------------------
+# VPC/Subnet helpers
+# --------------------------
 
 def get_default_vpc_id() -> str:
     vpcs = ec2.describe_vpcs(Filters=[{"Name": "isDefault", "Values": ["true"]}])["Vpcs"]
@@ -58,14 +56,184 @@ def get_default_vpc_id() -> str:
     return vpcs[0]["VpcId"]
 
 
-def get_default_subnet_id(vpc_id: str) -> str:
+def get_vpc_cidr(vpc_id: str) -> str:
+    v = ec2.describe_vpcs(VpcIds=[vpc_id])["Vpcs"][0]
+    return v["CidrBlock"]
+
+
+def get_one_default_subnet_id(vpc_id: str) -> str:
+    """
+    Reuse ONE existing default subnet as the public subnet.
+    In a default VPC, these subnets usually already route to the IGW.
+    """
     subnets = ec2.describe_subnets(Filters=[{"Name": "vpc-id", "Values": [vpc_id]}])["Subnets"]
     if not subnets:
         raise SystemExit("No subnet found in the default VPC.")
-    # prefer subnet mapping public IPs on launch (but we still explicitly set AssociatePublicIpAddress)
+
+    # Prefer one that maps public IPs on launch (typical "public" default subnet behavior)
     subs_sorted = sorted(subnets, key=lambda s: (not s.get("MapPublicIpOnLaunch", False), s["SubnetId"]))
     return subs_sorted[0]["SubnetId"]
 
+
+def get_subnet_az(subnet_id: str) -> str:
+    s = ec2.describe_subnets(SubnetIds=[subnet_id])["Subnets"][0]
+    return s["AvailabilityZone"]
+
+
+def list_existing_subnet_networks(vpc_id: str) -> list[ipaddress.IPv4Network]:
+    subs = ec2.describe_subnets(Filters=[{"Name": "vpc-id", "Values": [vpc_id]}])["Subnets"]
+    nets: list[ipaddress.IPv4Network] = []
+    for s in subs:
+        # Default VPC is IPv4; keep it simple for the assignment
+        nets.append(ipaddress.ip_network(s["CidrBlock"]))
+    return nets
+
+
+def pick_free_subnet_cidr(vpc_cidr: str, used_networks: list[ipaddress.IPv4Network], new_prefix: int = 24) -> str:
+    """
+    Pick an unused subnet CIDR inside the VPC CIDR.
+    IMPORTANT: we must avoid *overlaps*, not just exact string matches.
+    This fixes the 'InvalidSubnet.Conflict' errors.
+    """
+    vpc_net = ipaddress.ip_network(vpc_cidr)
+
+    # Iterate candidate /24s (or chosen prefix) inside the VPC CIDR
+    for candidate in vpc_net.subnets(new_prefix=new_prefix):
+        if all(not candidate.overlaps(u) for u in used_networks):
+            return str(candidate)
+
+    raise SystemExit(f"No free /{new_prefix} CIDR found inside VPC {vpc_cidr}. (Subnets full?)")
+
+
+def get_igw_id_for_vpc(vpc_id: str) -> str:
+    igws = ec2.describe_internet_gateways(
+        Filters=[{"Name": "attachment.vpc-id", "Values": [vpc_id]}]
+    )["InternetGateways"]
+    if not igws:
+        raise SystemExit("No Internet Gateway attached to this VPC (unexpected for default VPC).")
+    return igws[0]["InternetGatewayId"]
+
+
+def ensure_public_route(subnet_id: str, vpc_id: str, project: str) -> str:
+    """
+    Ensure the subnet has a route table associated that routes 0.0.0.0/0 -> IGW.
+    Default VPC usually already has this, but we enforce it safely.
+
+    Returns: route_table_id
+    """
+    igw_id = get_igw_id_for_vpc(vpc_id)
+
+    # Route table already associated to this subnet?
+    rts = ec2.describe_route_tables(
+        Filters=[{"Name": "association.subnet-id", "Values": [subnet_id]}]
+    )["RouteTables"]
+
+    if rts:
+        rt_id = rts[0]["RouteTableId"]
+    else:
+        # Create a route table and associate it
+        rt_id = ec2.create_route_table(
+            VpcId=vpc_id,
+            TagSpecifications=[{
+                "ResourceType": "route-table",
+                "Tags": [{"Key": "Project", "Value": project}, {"Key": "Name", "Value": f"{project}-public-rt"}],
+            }],
+        )["RouteTable"]["RouteTableId"]
+        ec2.associate_route_table(RouteTableId=rt_id, SubnetId=subnet_id)
+
+    # Ensure 0.0.0.0/0 -> IGW route exists
+    try:
+        ec2.create_route(RouteTableId=rt_id, DestinationCidrBlock="0.0.0.0/0", GatewayId=igw_id)
+    except ClientError as e:
+        code = e.response.get("Error", {}).get("Code", "")
+        if code not in {"RouteAlreadyExists", "InvalidRoute.Duplicate"}:
+            raise
+
+    # Ensure public subnet maps public IPs on launch (helpful for Gatekeeper)
+    try:
+        ec2.modify_subnet_attribute(SubnetId=subnet_id, MapPublicIpOnLaunch={"Value": True})
+    except ClientError:
+        # Not fatal; some org policies may prevent this
+        pass
+
+    return rt_id
+
+
+def create_private_subnet(vpc_id: str, az: str, project: str) -> str:
+    vpc_cidr = get_vpc_cidr(vpc_id)
+    used_networks = list_existing_subnet_networks(vpc_id)
+    cidr = pick_free_subnet_cidr(vpc_cidr, used_networks, new_prefix=24)
+
+    subnet_id = ec2.create_subnet(
+        VpcId=vpc_id,
+        CidrBlock=cidr,
+        AvailabilityZone=az,
+        TagSpecifications=[{
+            "ResourceType": "subnet",
+            "Tags": [{"Key": "Project", "Value": project}, {"Key": "Name", "Value": f"{project}-private"}],
+        }],
+    )["Subnet"]["SubnetId"]
+
+    # Private subnet: NO auto public IP mapping
+    ec2.modify_subnet_attribute(SubnetId=subnet_id, MapPublicIpOnLaunch={"Value": False})
+    return subnet_id
+
+
+# --------------------------
+# NAT helpers
+# --------------------------
+
+def create_nat_gateway(public_subnet_id: str, project: str) -> tuple[str, str]:
+    """
+    Create NAT GW in the public subnet, with an Elastic IP.
+    Returns: (nat_gateway_id, eip_allocation_id)
+    """
+    eip_alloc = ec2.allocate_address(Domain="vpc")["AllocationId"]
+
+    nat = ec2.create_nat_gateway(
+        SubnetId=public_subnet_id,
+        AllocationId=eip_alloc,
+        TagSpecifications=[{
+            "ResourceType": "natgateway",
+            "Tags": [{"Key": "Project", "Value": project}, {"Key": "Name", "Value": f"{project}-nat"}],
+        }],
+    )["NatGateway"]
+    nat_id = nat["NatGatewayId"]
+
+    # Wait until NAT is available
+    while True:
+        ng = ec2.describe_nat_gateways(NatGatewayIds=[nat_id])["NatGateways"][0]
+        state = ng["State"]
+        if state == "available":
+            break
+        if state in {"failed", "deleted"}:
+            raise SystemExit(f"NAT Gateway entered state={state}. Check AWS console for details.")
+        print(f"     NAT state={state} ... waiting 10s")
+        time.sleep(10)
+
+    return nat_id, eip_alloc
+
+
+def create_private_route_table(vpc_id: str, private_subnet_id: str, nat_gateway_id: str, project: str) -> str:
+    rt_id = ec2.create_route_table(
+        VpcId=vpc_id,
+        TagSpecifications=[{
+            "ResourceType": "route-table",
+            "Tags": [{"Key": "Project", "Value": project}, {"Key": "Name", "Value": f"{project}-private-rt"}],
+        }],
+    )["RouteTable"]["RouteTableId"]
+
+    # 0.0.0.0/0 -> NAT Gateway
+    ec2.create_route(RouteTableId=rt_id, DestinationCidrBlock="0.0.0.0/0", NatGatewayId=nat_gateway_id)
+
+    # Associate private RT to private subnet
+    ec2.associate_route_table(RouteTableId=rt_id, SubnetId=private_subnet_id)
+    return rt_id
+
+
+# --------------------------
+# AMI + SG + Instances
+# --------------------------
 
 def get_ubuntu_ami() -> str:
     """Ubuntu 22.04 LTS amd64 AMI from SSM public parameter (stable)."""
@@ -76,19 +244,10 @@ def get_ubuntu_ami() -> str:
 
 
 def tags(project: str, role: str) -> list[dict]:
-    return [
-        {"Key": "Project", "Value": project},
-        {"Key": "Role", "Value": role},
-    ]
+    return [{"Key": "Project", "Value": project}, {"Key": "Role", "Value": role}]
 
 
 def create_security_groups(vpc_id: str, project: str, ssh_cidr: str, gatekeeper_port: int, proxy_port: int) -> dict:
-    """
-    SGs created in default VPC.
-
-    NOTE: We allow SSH to proxy/mysql from SSH_CIDR for easier debugging.
-    If you want stricter security, remove SSH ingress from proxy/mysql.
-    """
     ts = str(int(time.time()))
 
     sg_gatekeeper = ec2.create_security_group(
@@ -126,12 +285,12 @@ def create_security_groups(vpc_id: str, project: str, ssh_cidr: str, gatekeeper_
                 "IpProtocol": "tcp",
                 "FromPort": 22,
                 "ToPort": 22,
-                "IpRanges": [{"CidrIp": ssh_cidr, "Description": "SSH (restricted)"}],
+                "IpRanges": [{"CidrIp": ssh_cidr, "Description": "SSH restricted"}],
             },
         ],
     )
 
-    # Proxy inbound: only from Gatekeeper SG on proxy_port, plus SSH for debugging
+    # Proxy inbound: only from Gatekeeper SG on proxy_port, plus SSH (debug)
     ec2.authorize_security_group_ingress(
         GroupId=sg_proxy,
         IpPermissions=[
@@ -145,12 +304,12 @@ def create_security_groups(vpc_id: str, project: str, ssh_cidr: str, gatekeeper_
                 "IpProtocol": "tcp",
                 "FromPort": 22,
                 "ToPort": 22,
-                "IpRanges": [{"CidrIp": ssh_cidr, "Description": "SSH (restricted)"}],
+                "IpRanges": [{"CidrIp": ssh_cidr, "Description": "SSH restricted"}],
             },
         ],
     )
 
-    # MySQL inbound: 3306 only from Proxy SG; 3306 from itself for replication; SSH for debugging
+    # MySQL inbound: 3306 only from Proxy SG; 3306 from itself for replication; SSH (debug)
     ec2.authorize_security_group_ingress(
         GroupId=sg_mysql,
         IpPermissions=[
@@ -164,13 +323,13 @@ def create_security_groups(vpc_id: str, project: str, ssh_cidr: str, gatekeeper_
                 "IpProtocol": "tcp",
                 "FromPort": 3306,
                 "ToPort": 3306,
-                "UserIdGroupPairs": [{"GroupId": sg_mysql, "Description": "MySQL to MySQL (replication)"}],
+                "UserIdGroupPairs": [{"GroupId": sg_mysql, "Description": "MySQL replication"}],
             },
             {
                 "IpProtocol": "tcp",
                 "FromPort": 22,
                 "ToPort": 22,
-                "IpRanges": [{"CidrIp": ssh_cidr, "Description": "SSH (restricted)"}],
+                "IpRanges": [{"CidrIp": ssh_cidr, "Description": "SSH restricted"}],
             },
         ],
     )
@@ -189,7 +348,6 @@ def run_instance(
     role: str,
     associate_public_ip: bool,
 ) -> str:
-    # No UserData here: you said you'll deploy via scripts later.
     resp = ec2.run_instances(
         ImageId=ami,
         InstanceType=instance_type,
@@ -197,14 +355,12 @@ def run_instance(
         MaxCount=1,
         KeyName=key_name,
         TagSpecifications=[{"ResourceType": "instance", "Tags": tags(project, role)}],
-        NetworkInterfaces=[
-            {
-                "DeviceIndex": 0,
-                "SubnetId": subnet_id,
-                "AssociatePublicIpAddress": associate_public_ip,
-                "Groups": [sg_id],
-            }
-        ],
+        NetworkInterfaces=[{
+            "DeviceIndex": 0,
+            "SubnetId": subnet_id,
+            "AssociatePublicIpAddress": associate_public_ip,
+            "Groups": [sg_id],
+        }],
     )
     return resp["Instances"][0]["InstanceId"]
 
@@ -226,6 +382,10 @@ def describe_instances(instance_ids: list[str]) -> dict:
     return out
 
 
+# --------------------------
+# Main
+# --------------------------
+
 def main() -> None:
     key_name = os.environ.get("KEY_NAME")
     if not key_name:
@@ -235,84 +395,96 @@ def main() -> None:
     ssh_cidr = os.environ.get("SSH_CIDR", "0.0.0.0/0")
     gatekeeper_port = int(os.environ.get("GATEKEEPER_PORT", "8080"))
     proxy_port = int(os.environ.get("PROXY_PORT", "9000"))
-    public_all = env_bool("PRIVATE_INSTANCES_PUBLIC_IP", default=False)
 
-    print("[1/6] Default VPC + subnet...")
+    print("[1/8] Default VPC...")
     vpc_id = get_default_vpc_id()
-    subnet_id = get_default_subnet_id(vpc_id)
-    print(f"     VPC={vpc_id}, Subnet={subnet_id}")
+    print(f"     VPC={vpc_id} CIDR={get_vpc_cidr(vpc_id)}")
 
-    print("[2/6] Security groups...")
+    print("[2/8] Choose public subnet (reuse one default subnet) + ensure IGW route...")
+    public_subnet_id = get_one_default_subnet_id(vpc_id)
+    public_az = get_subnet_az(public_subnet_id)
+    public_rt_id = ensure_public_route(public_subnet_id, vpc_id, project)
+    print(f"     PublicSubnet={public_subnet_id} AZ={public_az} PublicRT={public_rt_id}")
+
+    print("[3/8] Create private subnet (no public IP mapping)...")
+    private_subnet_id = create_private_subnet(vpc_id, public_az, project)
+    print(f"     PrivateSubnet={private_subnet_id} (AZ={public_az})")
+
+    print("[4/8] Create NAT Gateway in public subnet (gives private subnet outbound internet)...")
+    nat_id, eip_alloc_id = create_nat_gateway(public_subnet_id, project)
+    print(f"     NAT={nat_id} EIP_Allocation={eip_alloc_id}")
+
+    print("[5/8] Create private route table (0.0.0.0/0 -> NAT) and associate to private subnet...")
+    private_rt_id = create_private_route_table(vpc_id, private_subnet_id, nat_id, project)
+    print(f"     PrivateRT={private_rt_id}")
+
+    print("[6/8] Security groups...")
     sgs = create_security_groups(vpc_id, project, ssh_cidr, gatekeeper_port, proxy_port)
     print(f"     SGs={sgs}")
 
-    print("[3/6] Ubuntu AMI (22.04) from SSM...")
+    print("[7/8] Ubuntu AMI (22.04) from SSM...")
     ami = get_ubuntu_ami()
     print(f"     AMI={ami}")
 
-    print("[4/6] Launch instances...")
+    print("[8/8] Launch instances (Gatekeeper public, others private)...")
     gatekeeper_id = run_instance(
         ami=ami,
         instance_type="t2.large",
         key_name=key_name,
-        subnet_id=subnet_id,
+        subnet_id=public_subnet_id,
         sg_id=sgs["sg_gatekeeper"],
         project=project,
         role="gatekeeper",
         associate_public_ip=True,
     )
-
     proxy_id = run_instance(
         ami=ami,
         instance_type="t2.large",
         key_name=key_name,
-        subnet_id=subnet_id,
+        subnet_id=private_subnet_id,
         sg_id=sgs["sg_proxy"],
         project=project,
         role="proxy",
-        associate_public_ip=public_all,  # default False
+        associate_public_ip=False,
     )
-
     manager_id = run_instance(
         ami=ami,
         instance_type="t2.micro",
         key_name=key_name,
-        subnet_id=subnet_id,
+        subnet_id=private_subnet_id,
         sg_id=sgs["sg_mysql"],
         project=project,
         role="mysql-manager",
-        associate_public_ip=public_all,  # default False
+        associate_public_ip=False,
     )
-
     worker1_id = run_instance(
         ami=ami,
         instance_type="t2.micro",
         key_name=key_name,
-        subnet_id=subnet_id,
+        subnet_id=private_subnet_id,
         sg_id=sgs["sg_mysql"],
         project=project,
         role="mysql-worker-1",
-        associate_public_ip=public_all,  # default False
+        associate_public_ip=False,
     )
-
     worker2_id = run_instance(
         ami=ami,
         instance_type="t2.micro",
         key_name=key_name,
-        subnet_id=subnet_id,
+        subnet_id=private_subnet_id,
         sg_id=sgs["sg_mysql"],
         project=project,
         role="mysql-worker-2",
-        associate_public_ip=public_all,  # default False
+        associate_public_ip=False,
     )
 
     ids = [gatekeeper_id, proxy_id, manager_id, worker1_id, worker2_id]
     print(f"     Instance IDs: {ids}")
 
-    print("[5/6] Wait for running...")
+    # If any instance dies instantly (e.g., quota / bad params), waiter can fail.
+    # Keeping it simple: let it error and you can check AWS console.
     ec2.get_waiter("instance_running").wait(InstanceIds=ids)
 
-    print("[6/6] Describe + write inventory...")
     info = describe_instances(ids)
 
     inventory = {
@@ -320,39 +492,29 @@ def main() -> None:
         "region": os.environ.get("AWS_DEFAULT_REGION") or os.environ.get("AWS_REGION"),
         "network": {
             "vpc_id": vpc_id,
-            "subnet_id": subnet_id,
+            "public_subnet_id": public_subnet_id,
+            "private_subnet_id": private_subnet_id,
+            "public_route_table_id": public_rt_id,
+            "private_route_table_id": private_rt_id,
+            "nat_gateway_id": nat_id,
+            "nat_eip_allocation_id": eip_alloc_id,
         },
-        "ports": {
-            "gatekeeper": gatekeeper_port,
-            "proxy": proxy_port,
-            "mysql": 3306,
-        },
-        "security_groups": {
-            "gatekeeper": sgs["sg_gatekeeper"],
-            "proxy": sgs["sg_proxy"],
-            "mysql": sgs["sg_mysql"],
-        },
+        "ports": {"gatekeeper": gatekeeper_port, "proxy": proxy_port, "mysql": 3306},
+        "security_groups": {"gatekeeper": sgs["sg_gatekeeper"], "proxy": sgs["sg_proxy"], "mysql": sgs["sg_mysql"]},
         "nodes": {
             "gatekeeper": {
                 "id": gatekeeper_id,
                 "public_ip": info[gatekeeper_id]["public_ip"],
                 "private_ip": info[gatekeeper_id]["private_ip"],
             },
-            "proxy": {
-                "id": proxy_id,
-                "private_ip": info[proxy_id]["private_ip"],
-            },
-            "mysql_manager": {
-                "id": manager_id,
-                "private_ip": info[manager_id]["private_ip"],
-            },
+            "proxy": {"id": proxy_id, "private_ip": info[proxy_id]["private_ip"]},
+            "mysql_manager": {"id": manager_id, "private_ip": info[manager_id]["private_ip"]},
             "mysql_workers": [
                 {"id": worker1_id, "private_ip": info[worker1_id]["private_ip"]},
                 {"id": worker2_id, "private_ip": info[worker2_id]["private_ip"]},
             ],
         },
     }
-
 
     Path("scripts").mkdir(parents=True, exist_ok=True)
     Path("scripts/inventory.json").write_text(json.dumps(inventory, indent=2), encoding="utf-8")
@@ -362,8 +524,7 @@ def main() -> None:
 
     print("✅ Wrote scripts/inventory.json")
     print(f"✅ Gatekeeper public IP: {gk_ip}")
-    if public_all:
-        print("⚠️ PRIVATE_INSTANCES_PUBLIC_IP=true (Proxy/MySQL have public IPs) — lock this down later!")
+    print("✅ Private nodes have outbound internet via NAT.")
 
 
 if __name__ == "__main__":

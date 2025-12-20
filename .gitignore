@@ -3,3 +3,6 @@ venv/
 .venv/
 .env
 .DS_Store
+test.sh
+gatekeeper_ip.txt
+inventory.json
