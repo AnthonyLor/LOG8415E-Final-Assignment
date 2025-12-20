@@ -52,7 +52,20 @@ echo "Provisioning + DB setup completed!"
 echo "=============================="
 
 echo "=============================="
-echo "STEP X: Deploy Proxy"
+echo "STEP 4: Deploy Proxy"
 echo "=============================="
 chmod +x scripts/deploy_proxy.sh
 scripts/deploy_proxy.sh
+
+echo "=============================="
+echo "STEP 5: Deploy Gatekeeper"
+echo "=============================="
+chmod +x "$SCRIPTS_DIR/deploy_gatekeeper.sh"
+"$SCRIPTS_DIR/deploy_gatekeeper.sh"
+
+echo "=============================="
+echo "STEP 6: Test Gatekeeper end-to-end"
+echo "=============================="
+chmod +x "$SCRIPTS_DIR/test_gatekeeper_e2e.sh"
+"$SCRIPTS_DIR/test_gatekeeper_e2e.sh"
+
