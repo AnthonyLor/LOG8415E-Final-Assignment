@@ -30,12 +30,12 @@ MYSQL_USER="${MYSQL_USER:-USER}"
 MYSQL_PASSWORD="${MYSQL_PASSWORD:-PASSWORD}"
 MYSQL_DB="${MYSQL_DB:-sakila}"
 
-# Replication credentials (can also be put in .env)
+# Replication credentials
 REPL_USER="${REPL_USER:-repl}"
 REPL_PASSWORD="${REPL_PASSWORD:-replpass}"
 
 # ---------
-# Extract IPs from inventory.json (NO jq)
+# Extract IPs from inventory.json
 # ---------
 read -r GK_PUBLIC_IP MANAGER_IP WORKER1_IP WORKER2_IP < <("$PYTHON_BIN" - <<PY
 import json
@@ -119,7 +119,7 @@ sudo mysql -e "CREATE USER IF NOT EXISTS '${MYSQL_USER}'@'%' IDENTIFIED BY '${MY
 sudo mysql -e "GRANT ALL PRIVILEGES ON *.* TO '${MYSQL_USER}'@'%' WITH GRANT OPTION;"
 sudo mysql -e "FLUSH PRIVILEGES;"
 
-echo "✅ MySQL ready on $(hostname)"
+echo " MySQL ready on $(hostname)"
 EOS
 }
 
@@ -151,7 +151,6 @@ sudo grep -qE '^\s*gtid_mode\s*=' "$CFG" || echo "gtid_mode = ON" | sudo tee -a 
 sudo grep -qE '^\s*enforce_gtid_consistency\s*=' "$CFG" || echo "enforce_gtid_consistency = ON" | sudo tee -a "$CFG" >/dev/null
 sudo grep -qE '^\s*log_slave_updates\s*=' "$CFG" || echo "log_slave_updates = ON" | sudo tee -a "$CFG" >/dev/null
 
-# Make it easier for replication over plain TCP inside VPC (otherwise caching_sha2_password may demand TLS)
 sudo grep -qE '^\s*require_secure_transport\s*=' "$CFG" || echo "require_secure_transport = OFF" | sudo tee -a "$CFG" >/dev/null
 
 sudo systemctl restart mysql
@@ -165,7 +164,7 @@ sudo mysql -e "FLUSH PRIVILEGES;"
 
 # Show key variables
 sudo mysql -e "SHOW VARIABLES LIKE 'log_bin'; SHOW VARIABLES LIKE 'server_id'; SHOW VARIABLES LIKE 'gtid_mode'; SHOW VARIABLES LIKE 'require_secure_transport';" || true
-echo "✅ Manager replication config applied on $(hostname)"
+echo " Manager replication config applied on $(hostname)"
 EOS
 }
 
@@ -203,7 +202,7 @@ sudo grep -qE '^\s*read_only\s*=' "$CFG" || echo "read_only = ON" | sudo tee -a 
 sudo grep -qE '^\s*super_read_only\s*=' "$CFG" || echo "super_read_only = ON" | sudo tee -a "$CFG" >/dev/null
 
 sudo systemctl restart mysql
-echo "✅ Worker replication config applied on $(hostname)"
+echo " Worker replication config applied on $(hostname)"
 EOS
 
   echo "=================================================="
@@ -294,7 +293,7 @@ sudo sysbench /usr/share/sysbench/oltp_read_only.lua \
   --mysql-password="${MYSQL_PASSWORD}" \
   prepare
 
-echo "✅ Sysbench prepare completed on $(hostname)"
+echo " Sysbench prepare completed on $(hostname)"
 EOS
 }
 
@@ -316,7 +315,7 @@ sudo sysbench /usr/share/sysbench/oltp_read_only.lua \
   --mysql-password="${MYSQL_PASSWORD}" \
   run
 
-echo "✅ Sysbench run completed on $(hostname)"
+echo " Sysbench run completed on $(hostname)"
 EOS
 }
 
@@ -342,5 +341,5 @@ sysbench_run_readonly "$MANAGER_IP"
 sysbench_run_readonly "$WORKER1_IP"
 sysbench_run_readonly "$WORKER2_IP"
 
-echo "✅ All 3 nodes configured (MySQL + Sakila replicated + sysbench)."
+echo " All 3 nodes configured (MySQL + Sakila replicated + sysbench)."
 REMOTE

@@ -36,10 +36,10 @@ def safe_get_inventory(project: str):
         inv = json.loads(inv_path.read_text(encoding="utf-8"))
         # If inventory is from a different project tag, still allow but warn
         if inv.get("project") and inv.get("project") != project:
-            print(f"⚠️ inventory.json project={inv.get('project')} != env PROJECT_TAG={project}")
+            print(f" inventory.json project={inv.get('project')} != env PROJECT_TAG={project}")
         return inv
     except Exception as e:
-        print(f"⚠️ Could not parse {inv_path}: {e}")
+        print(f" Could not parse {inv_path}: {e}")
         return None
 
 
@@ -55,7 +55,7 @@ def wait_nat_deleted(ec2, nat_id: str, timeout_sec: int = 600) -> None:
                 # treat as terminal too (still may exist, but can't become available)
                 return
             if time.time() - start > timeout_sec:
-                print(f"⚠️ Timeout waiting for NAT {nat_id} to delete (state={state}).")
+                print(f" Timeout waiting for NAT {nat_id} to delete (state={state}).")
                 return
             print(f"     NAT state={state} ... waiting 10s")
             time.sleep(10)
@@ -128,7 +128,7 @@ def main() -> None:
                     if addrs and not eip_alloc_id:
                         eip_alloc_id = addrs[0].get("AllocationId")
             except Exception as e:
-                print(f"⚠️ Could not discover NAT gateways by tag: {e}")
+                print(f" Could not discover NAT gateways by tag: {e}")
 
         if nat_id:
             print(f"Deleting NAT Gateway: {nat_id}")
@@ -138,7 +138,7 @@ def main() -> None:
                 if "InvalidNatGatewayID.NotFound" in str(e):
                     print("     NAT already deleted.")
                 else:
-                    print(f"     ⚠️ Could not delete NAT {nat_id}: {e}")
+                    print(f"      Could not delete NAT {nat_id}: {e}")
 
             # NAT deletion is async
             wait_nat_deleted(ec2, nat_id)
@@ -154,7 +154,7 @@ def main() -> None:
                 if "InvalidAllocationID.NotFound" in str(e):
                     print("     EIP allocation already released.")
                 else:
-                    print(f"     ⚠️ Could not release EIP {eip_alloc_id}: {e}")
+                    print(f"      Could not release EIP {eip_alloc_id}: {e}")
 
         # 3) Delete private route table (and associations)
         private_rt_id = network.get("private_route_table_id")
@@ -177,7 +177,7 @@ def main() -> None:
                     if private_rt_id:
                         break
             except Exception as e:
-                print(f"⚠️ Could not discover private route table by tag: {e}")
+                print(f" Could not discover private route table by tag: {e}")
 
         if private_rt_id:
             print(f"Deleting private route table: {private_rt_id}")
@@ -195,7 +195,7 @@ def main() -> None:
                             ec2.disassociate_route_table(AssociationId=assoc_id)
                             print(f"     Disassociated: {assoc_id}")
                         except ClientError as e:
-                            print(f"     ⚠️ Could not disassociate {assoc_id}: {e}")
+                            print(f"      Could not disassociate {assoc_id}: {e}")
 
                 # Now delete route table
                 ec2.delete_route_table(RouteTableId=private_rt_id)
@@ -204,7 +204,7 @@ def main() -> None:
                 if "InvalidRouteTableID.NotFound" in str(e):
                     print("     Route table already deleted.")
                 else:
-                    print(f"     ⚠️ Could not delete route table {private_rt_id}: {e}")
+                    print(f"      Could not delete route table {private_rt_id}: {e}")
 
         # 4) Delete private subnet
         private_subnet_id = network.get("private_subnet_id")
@@ -224,7 +224,7 @@ def main() -> None:
                     subs_sorted = sorted(subs, key=lambda s: (s.get("MapPublicIpOnLaunch", True), s["SubnetId"]))
                     private_subnet_id = subs_sorted[0]["SubnetId"]
             except Exception as e:
-                print(f"⚠️ Could not discover private subnet by tag: {e}")
+                print(f" Could not discover private subnet by tag: {e}")
 
         if private_subnet_id:
             print(f"Deleting private subnet: {private_subnet_id}")
@@ -235,7 +235,7 @@ def main() -> None:
                 if "InvalidSubnetID.NotFound" in str(e):
                     print("     Subnet already deleted.")
                 else:
-                    print(f"     ⚠️ Could not delete subnet {private_subnet_id}: {e}")
+                    print(f"      Could not delete subnet {private_subnet_id}: {e}")
 
         # 5) Delete SGs created for this project (tagged Project=...)
         print("Fetching security groups...")

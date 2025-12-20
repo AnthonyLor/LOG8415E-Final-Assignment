@@ -522,9 +522,9 @@ def main() -> None:
     gk_ip = inventory["nodes"]["gatekeeper"]["public_ip"] or ""
     Path("scripts/gatekeeper_ip.txt").write_text(gk_ip, encoding="utf-8")
 
-    print("✅ Wrote scripts/inventory.json")
-    print(f"✅ Gatekeeper public IP: {gk_ip}")
-    print("✅ Private nodes have outbound internet via NAT.")
+    print(" Wrote scripts/inventory.json")
+    print(f" Gatekeeper public IP: {gk_ip}")
+    print(" Private nodes have outbound internet via NAT.")
 
 
 if __name__ == "__main__":
