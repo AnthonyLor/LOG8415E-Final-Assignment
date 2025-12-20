@@ -6,3 +6,4 @@ venv/
 test.sh
 gatekeeper_ip.txt
 inventory.json
+test_proxy.sh

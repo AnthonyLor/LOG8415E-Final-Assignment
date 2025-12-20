@@ -50,3 +50,9 @@ chmod +x "$SCRIPTS_DIR/setup_mysql_sakila_sysbench.sh"
 echo "=============================="
 echo "Provisioning + DB setup completed!"
 echo "=============================="
+
+echo "=============================="
+echo "STEP X: Deploy Proxy"
+echo "=============================="
+chmod +x scripts/deploy_proxy.sh
+scripts/deploy_proxy.sh
