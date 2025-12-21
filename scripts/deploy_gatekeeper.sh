@@ -86,7 +86,7 @@ EOF
 chmod 600 /home/ubuntu/.env
 chown ubuntu:ubuntu /home/ubuntu/.env
 
-echo "✅ Wrote /home/ubuntu/.env (chmod 600)"
+echo " Wrote /home/ubuntu/.env (chmod 600)"
 REMOTE
 
 echo "[3/6] Verify files uploaded..."
@@ -159,7 +159,7 @@ ssh "${SSH_OPTS[@]}" "$GK" "sudo systemctl --no-pager --full status gatekeeper |
 
 if ! ssh "${SSH_OPTS[@]}" "$GK" "systemctl is-active --quiet gatekeeper"; then
   echo
-  echo "❌ gatekeeper.service is not running. Recent logs:"
+  echo " gatekeeper.service is not running. Recent logs:"
   ssh "${SSH_OPTS[@]}" "$GK" "sudo journalctl -u gatekeeper -n 120 --no-pager || true"
   exit 1
 fi
@@ -168,6 +168,6 @@ fi
 ssh "${SSH_OPTS[@]}" "$GK" "curl -fsS http://127.0.0.1:${GK_PORT}/health && echo"
 
 echo "Public check (from your laptop): http://${GK_PUBLIC_IP}:${GK_PORT}/health"
-curl -fsS "http://${GK_PUBLIC_IP}:${GK_PORT}/health" >/dev/null 2>&1 && echo "✅ Public health check OK" || echo "⚠️ Public health check failed (may be SG/firewall). Local check passed."
+curl -fsS "http://${GK_PUBLIC_IP}:${GK_PORT}/health" >/dev/null 2>&1 && echo " Public health check OK" || echo " Public health check failed (may be SG/firewall). Local check passed."
 
-echo "✅ Gatekeeper deployed."
+echo " Gatekeeper deployed."

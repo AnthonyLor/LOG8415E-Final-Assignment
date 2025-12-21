@@ -52,12 +52,16 @@ print(
 PY
 )
 
+echo "=============================================="
+echo "Deploy HTTP Proxy"
+echo "=============================================="
 echo "Gatekeeper: $GK_PUBLIC_IP"
 echo "Proxy:      $PROXY_IP"
 echo "Manager:    $MANAGER_IP"
 echo "Workers:    $W1_IP, $W2_IP"
 echo "Strategy:   $PROXY_STRATEGY"
 echo "Proxy port: $PROXY_PORT"
+echo "=============================================="
 echo
 
 # SSH options
@@ -71,26 +75,34 @@ SSH_COMMON=(
 )
 
 if [ -z "${SSH_AUTH_SOCK:-}" ]; then
-  echo "SSH agent not running. Do:"
-  echo "  eval \"\$(ssh-agent -s)\""
-  echo "  ssh-add \"$SSH_KEY_PATH\""
-  exit 1
+  echo "  SSH agent not running. Starting it..."
+  eval "$(ssh-agent -s)"
+  ssh-add "$SSH_KEY_PATH"
 fi
 
 GK="ubuntu@${GK_PUBLIC_IP}"
 
-echo "==[1/3] Installing dependencies on PROXY (mysql client, python) =="
+echo "[1/5] Installing dependencies on PROXY (mysql client, python, Flask)..."
 ssh -A "${SSH_COMMON[@]}" "$GK" bash -s -- "$PROXY_IP" <<'REMOTE'
 set -euo pipefail
 PROXY_IP="$1"
 ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "ubuntu@$PROXY_IP" bash -s <<'EOS'
 set -euo pipefail
+echo "Updating package list..."
 sudo apt-get update -y
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3 mysql-client iputils-ping
+
+echo "Installing mysql-client, python3, pip..."
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip mysql-client iputils-ping
+
+echo "Installing Flask..."
+sudo pip3 install flask
+
+echo " Dependencies installed"
 EOS
 REMOTE
 
-echo "==[2/3] Copying proxy server code to PROXY =="
+echo
+echo "[2/5] Copying proxy server code to PROXY..."
 # Copy via gatekeeper hop: scp local->gatekeeper, then gatekeeper->proxy
 TMP_REMOTE="/tmp/proxy_server.py.$RANDOM"
 scp "${SSH_COMMON[@]}" "$PROXY_SRC" "$GK:$TMP_REMOTE" >/dev/null
@@ -103,11 +115,13 @@ scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$TMP_REMOTE" "u
 ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "ubuntu@$PROXY_IP" bash -s <<'EOS'
 set -euo pipefail
 sudo install -m 0755 /home/ubuntu/proxy_server.py /usr/local/bin/proxy_server.py
+echo " Proxy code installed"
 EOS
 rm -f "$TMP_REMOTE"
 REMOTE
 
-echo "==[3/3] Creating systemd service and starting Proxy =="
+echo
+echo "[3/5] Creating .env file on PROXY..."
 ssh -A "${SSH_COMMON[@]}" "$GK" bash -s -- \
   "$PROXY_IP" "$MANAGER_IP" "$W1_IP" "$W2_IP" \
   "$MYSQL_USER" "$MYSQL_PASSWORD" "$MYSQL_DB" \
@@ -137,22 +151,42 @@ MYSQL_DB="$6"
 PROXY_PORT="$7"
 PROXY_STRATEGY="$8"
 
-sudo tee /etc/systemd/system/log8415-proxy.service >/dev/null <<UNIT
+# Create .env file
+cat > /home/ubuntu/.env <<ENVFILE
+MYSQL_MANAGER_IP=${MANAGER_IP}
+MYSQL_WORKERS_IPS=${W1_IP},${W2_IP}
+MYSQL_USER=${MYSQL_USER}
+MYSQL_PASSWORD=${MYSQL_PASSWORD}
+MYSQL_DB=${MYSQL_DB}
+PROXY_PORT=${PROXY_PORT}
+PROXY_STRATEGY=${PROXY_STRATEGY}
+ENVFILE
+
+chmod 600 /home/ubuntu/.env
+echo " .env file created"
+EOS
+REMOTE
+
+echo
+echo "[4/5] Creating systemd service for HTTP Proxy..."
+ssh -A "${SSH_COMMON[@]}" "$GK" bash -s -- "$PROXY_IP" <<'REMOTE'
+set -euo pipefail
+PROXY_IP="$1"
+
+ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "ubuntu@$PROXY_IP" bash -s <<'EOS'
+set -euo pipefail
+
+sudo tee /etc/systemd/system/log8415-proxy.service >/dev/null <<'UNIT'
 [Unit]
-Description=LOG8415E Proxy Server
+Description=LOG8415E HTTP Proxy Server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=root
-Environment=MYSQL_MANAGER_IP=${MANAGER_IP}
-Environment=MYSQL_WORKERS_IPS=${W1_IP},${W2_IP}
-Environment=MYSQL_USER=${MYSQL_USER}
-Environment=MYSQL_PASSWORD=${MYSQL_PASSWORD}
-Environment=MYSQL_DB=${MYSQL_DB}
-Environment=PROXY_PORT=${PROXY_PORT}
-Environment=PROXY_STRATEGY=${PROXY_STRATEGY}
+WorkingDirectory=/home/ubuntu
+EnvironmentFile=/home/ubuntu/.env
 ExecStart=/usr/bin/python3 /usr/local/bin/proxy_server.py
 Restart=always
 RestartSec=2
@@ -165,12 +199,42 @@ sudo systemctl daemon-reload
 sudo systemctl enable log8415-proxy.service
 sudo systemctl restart log8415-proxy.service
 
+sleep 2
+
 echo "Proxy service status:"
-sudo systemctl --no-pager --full status log8415-proxy.service | head -n 30
+sudo systemctl --no-pager --full status log8415-proxy.service | head -n 20
 EOS
 REMOTE
 
 echo
-echo " Proxy deployed and running on private IP: $PROXY_IP:$PROXY_PORT"
-echo "   Strategy: $PROXY_STRATEGY"
-echo "   (Gatekeeper should be configured to forward validated queries to this proxy)"
+echo "[5/5] Testing HTTP Proxy..."
+ssh -A "${SSH_COMMON[@]}" "$GK" bash -s -- "$PROXY_IP" "$PROXY_PORT" <<'REMOTE'
+set -euo pipefail
+PROXY_IP="$1"
+PROXY_PORT="$2"
+
+echo "Testing /health endpoint..."
+curl -fsS "http://${PROXY_IP}:${PROXY_PORT}/health" && echo
+echo " Health check passed"
+
+echo
+echo "Testing /query endpoint with simple SELECT..."
+curl -fsS -X POST "http://${PROXY_IP}:${PROXY_PORT}/query" \
+  -H "Content-Type: application/json" \
+  --data '{"sql":"SELECT 1 AS test"}' && echo
+echo " Query endpoint responding"
+REMOTE
+
+echo
+echo "=============================================="
+echo " HTTP Proxy deployed successfully!"
+echo "=============================================="
+echo "Proxy is running on: $PROXY_IP:$PROXY_PORT"
+echo "Strategy: $PROXY_STRATEGY"
+echo "Manager: $MANAGER_IP"
+echo "Workers: $W1_IP, $W2_IP"
+echo
+echo "Note: Strategy can be changed by:"
+echo "  1. SSH to proxy via gatekeeper"
+echo "  2. Edit /home/ubuntu/.env"
+echo "  3. Restart service: sudo systemctl restart log8415-proxy.service"

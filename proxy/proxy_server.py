@@ -1,28 +1,41 @@
 #!/usr/bin/env python3
 """
-proxy_server.py — LOG8415E Proxy Pattern
+proxy_server.py — LOG8415E Proxy Pattern (HTTP version - OPTIMIZED)
 
 - Listens on PROXY_PORT (default 9000)
-- Receives ONE SQL query per request (newline-terminated or until socket EOF)
-- Decides READ vs WRITE:
-  - WRITE -> manager
-  - READ  -> worker (depending on strategy)
+- Receives HTTP POST /query with JSON: {"sql": "..."}
+- Returns JSON: {"routed_to": "...", "exit_code": ..., "output": "..."}
 
 Forwarding strategies (env PROXY_STRATEGY):
 - direct     : send EVERYTHING to manager
 - random     : READ -> random worker, WRITE -> manager
-- customized : READ -> worker with lowest ping time, WRITE -> manager
-
-Uses mysql CLI (no python mysql deps):
-  mysql --protocol=TCP -h <host> -u <user> -p<pass> -D <db> -e "<query>"
+- customized : READ -> worker with lowest ping time (CACHED), WRITE -> manager
 """
 
 import os
 import random
-import socket
 import subprocess
+import time
 import threading
-from typing import Optional, Tuple, List
+import socket
+from typing import Optional, List
+from flask import Flask, request, jsonify
+
+app = Flask(__name__)
+
+# Global config (set at startup)
+MANAGER = ""
+WORKERS = []
+MYSQL_USER = ""
+MYSQL_PASSWORD = ""
+MYSQL_DB = ""
+STRATEGY = ""
+
+# Optimized ping caching for customized strategy
+PING_CACHE = {}
+PING_CACHE_LOCK = threading.Lock()
+PING_CACHE_TTL = 5   # Refresh every 5 seconds (background refresher)
+LAST_PING_TIME = 0
 
 
 def is_read_query(sql: str) -> bool:
@@ -32,10 +45,8 @@ def is_read_query(sql: str) -> bool:
     return s.startswith(("select", "show", "describe", "desc", "explain"))
 
 
-def run_mysql_query(host: str, user: str, password: str, db: str, sql: str) -> Tuple[int, str]:
-    """
-    Execute SQL via mysql CLI and return (exit_code, combined_output).
-    """
+def run_mysql_query(host: str, user: str, password: str, db: str, sql: str) -> tuple[int, str]:
+    """Execute SQL via mysql CLI and return (exit_code, combined_output)."""
     cmd = [
         "mysql",
         "--protocol=TCP",
@@ -45,37 +56,69 @@ def run_mysql_query(host: str, user: str, password: str, db: str, sql: str) -> T
         "-D", db,
         "-e", sql,
     ]
-    p = subprocess.run(cmd, capture_output=True, text=True)
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    
+    # Combine stdout and stderr, but filter out the password warning
     out = (p.stdout or "") + (p.stderr or "")
+    # Remove the MySQL password warning line
+    out = "\n".join(line for line in out.split("\n") 
+                    if "Using a password on the command line interface can be insecure" not in line)
+    
     return p.returncode, out
 
 
 def ping_ms(host: str) -> Optional[float]:
-    """
-    Returns average ping time in ms for 1 packet, or None if unreachable.
-    Linux ping output typically includes: time=XX ms
-    """
+    """Fast TCP-based probe to estimate latency to MySQL (port 3306) in ms.
+    This is much faster and avoids shelling out to `ping`."""
     try:
-        p = subprocess.run(
-            ["ping", "-c", "1", "-W", "1", host],
-            capture_output=True,
-            text=True,
-            timeout=3,
-        )
-        if p.returncode != 0:
-            return None
-        txt = p.stdout
-        idx = txt.find("time=")
-        if idx == -1:
-            return None
-        rest = txt[idx + 5 :]
-        val = rest.split()[0]
-        return float(val)
+        start = time.time()
+        # short timeout; create_connection will raise on timeout/unreachable
+        with socket.create_connection((host, 3306), timeout=0.25):
+            pass
+        return (time.time() - start) * 1000.0
     except Exception:
         return None
 
 
+def ping_all_workers_parallel(workers: List[str]) -> dict[str, Optional[float]]:
+    """Ping all workers in parallel to speed up the process."""
+    results = {}
+    threads = []
+    
+    def ping_worker(host):
+        results[host] = ping_ms(host)
+    
+    # Start threads for parallel pinging
+    for worker in workers:
+        t = threading.Thread(target=ping_worker, args=(worker,))
+        t.start()
+        threads.append(t)
+    
+    # Wait for all pings to complete (max 1.5s each)
+    for t in threads:
+        t.join(timeout=0.5)
+    
+    return results
+
+
+def refresh_ping_cache(workers: List[str]):
+    """Refresh the ping cache using parallel pings."""
+    global PING_CACHE, LAST_PING_TIME
+    
+    # Ping all workers in parallel
+    results = ping_all_workers_parallel(workers)
+    
+    with PING_CACHE_LOCK:
+        PING_CACHE = {w: ms for w, ms in results.items() if ms is not None}
+        LAST_PING_TIME = time.time()
+        # keep a snapshot for debugging
+        # (avoid printing every refresh in production)
+        # print(f"[ping] refreshed: {PING_CACHE}")
+
+
 def pick_worker(strategy: str, workers: List[str]) -> str:
+    global PING_CACHE, LAST_PING_TIME
+    
     if not workers:
         raise RuntimeError("No workers configured")
 
@@ -83,122 +126,131 @@ def pick_worker(strategy: str, workers: List[str]) -> str:
         return random.choice(workers)
 
     if strategy == "customized":
-        best = None
-        best_ms = None
-        for w in workers:
-            ms = ping_ms(w)
-            if ms is None:
-                continue
-            if best_ms is None or ms < best_ms:
-                best_ms = ms
-                best = w
-        return best if best is not None else random.choice(workers)
+        current_time = time.time()
+        
+        # Refresh cache if TTL expired or cache is empty
+        with PING_CACHE_LOCK:
+            needs_refresh = (current_time - LAST_PING_TIME > PING_CACHE_TTL) or not PING_CACHE
+            cache_empty = not PING_CACHE
+
+        if needs_refresh:
+            if cache_empty:
+                # first-time / empty cache: block once so we have values
+                refresh_ping_cache(workers)
+            else:
+                # otherwise refresh in background to avoid blocking requests
+                t = threading.Thread(target=refresh_ping_cache, args=(workers,), daemon=True)
+                t.start()
+        
+        # Pick worker with lowest cached ping (fall back to random)
+        with PING_CACHE_LOCK:
+            if PING_CACHE:
+                best = min(PING_CACHE, key=PING_CACHE.get)
+                return best
+            else:
+                return random.choice(workers)
     
-    # default fallback
     return random.choice(workers)
 
 
-def handle_client(
-    conn: socket.socket,
-    addr,
-    *,
-    manager: str,
-    workers: List[str],
-    user: str,
-    password: str,
-    db: str,
-    strategy: str,
-) -> None:
-    try:
-        conn.settimeout(30)
-        data = b""
-        while True:
-            chunk = conn.recv(4096)
-            if not chunk:
-                break
-            data += chunk
-            if b"\n" in chunk:
-                break
+@app.route("/health", methods=["GET"])
+def health():
+    with PING_CACHE_LOCK:
+        cache_age = time.time() - LAST_PING_TIME if LAST_PING_TIME > 0 else None
+    
+    return jsonify({
+        "status": "ok",
+        "manager": MANAGER,
+        "workers": WORKERS,
+        "strategy": STRATEGY,
+        "ping_cache_age_seconds": cache_age,
+        "cached_pings": PING_CACHE if STRATEGY == "customized" else None
+    })
 
-        sql = data.decode("utf-8", errors="replace").strip()
+
+@app.route("/query", methods=["POST"])
+def query():
+    try:
+        data = request.get_json()
+        if not data or "sql" not in data:
+            return jsonify({"error": "Missing 'sql' field in JSON body"}), 400
+        
+        sql = data["sql"].strip()
         if not sql:
-            conn.sendall(b"ERROR: empty query\n")
-            return
+            return jsonify({"error": "Empty SQL query"}), 400
 
         # Decide routing
-        route_host = manager
-        if strategy == "direct":
-            route_host = manager
+        route_host = MANAGER
+        if STRATEGY == "direct":
+            route_host = MANAGER
         else:
             if is_read_query(sql):
-                route_host = pick_worker(strategy, workers)
+                route_host = pick_worker(STRATEGY, WORKERS)
             else:
-                route_host = manager
+                route_host = MANAGER
 
-        rc, out = run_mysql_query(route_host, user, password, db, sql)
+        # Execute query
+        rc, out = run_mysql_query(route_host, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DB, sql)
 
-        # Response format: status line + output
-        header = f"ROUTED_TO={route_host} EXIT_CODE={rc}\n"
-        conn.sendall(header.encode("utf-8"))
-        conn.sendall(out.encode("utf-8", errors="replace"))
+        return jsonify({
+            "routed_to": route_host,
+            "exit_code": rc,
+            "output": out
+        })
+
     except Exception as e:
-        msg = f"ERROR: {type(e).__name__}: {e}\n"
-        try:
-            conn.sendall(msg.encode("utf-8"))
-        except Exception:
-            pass
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
+        return jsonify({
+            "error": f"{type(e).__name__}: {str(e)}"
+        }), 500
 
 
-def main() -> None:
+def main():
+    global MANAGER, WORKERS, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DB, STRATEGY
+    
     listen_host = os.environ.get("PROXY_LISTEN_HOST", "0.0.0.0")
     listen_port = int(os.environ.get("PROXY_PORT", "9000"))
 
-    manager = os.environ["MYSQL_MANAGER_IP"]
+    MANAGER = os.environ["MYSQL_MANAGER_IP"]
     workers_raw = os.environ.get("MYSQL_WORKERS_IPS", "")
-    workers = [w.strip() for w in workers_raw.split(",") if w.strip()]
+    WORKERS = [w.strip() for w in workers_raw.split(",") if w.strip()]
 
-    user = os.environ.get("MYSQL_USER", "USER")
-    password = os.environ.get("MYSQL_PASSWORD", "PASSWORD")
-    db = os.environ.get("MYSQL_DB", "sakila")
+    MYSQL_USER = os.environ.get("MYSQL_USER", "USER")
+    MYSQL_PASSWORD = os.environ.get("MYSQL_PASSWORD", "PASSWORD")
+    MYSQL_DB = os.environ.get("MYSQL_DB", "sakila")
 
-    strategy = os.environ.get("PROXY_STRATEGY", "random").strip().lower()
-    if strategy not in {"direct", "random", "customized"}:
+    STRATEGY = os.environ.get("PROXY_STRATEGY", "random").strip().lower()
+    if STRATEGY not in {"direct", "random", "customized"}:
         raise SystemExit("PROXY_STRATEGY must be one of: direct, random, customized")
 
     print("======================================")
-    print("Proxy server starting")
+    print("Proxy server starting (HTTP - OPTIMIZED)")
     print(f"Listening: {listen_host}:{listen_port}")
-    print(f"Strategy : {strategy}")
-    print(f"Manager  : {manager}")
-    print(f"Workers  : {workers}")
+    print(f"Strategy : {STRATEGY}")
+    print(f"Manager  : {MANAGER}")
+    print(f"Workers  : {WORKERS}")
     print("======================================", flush=True)
+    
+    # Pre-warm cache for customized strategy
+    if STRATEGY == "customized":
+        print("Pre-warming ping cache for customized strategy...")
+        refresh_ping_cache(WORKERS)
+        print(f"Initial ping results: {PING_CACHE}")
+        # Background refresher to avoid blocking requests on cache refresh
+        def _background_refresher():
+            while True:
+                try:
+                    time.sleep(PING_CACHE_TTL)
+                    refresh_ping_cache(WORKERS)
+                except Exception:
+                    # keep thread alive on unexpected errors
+                    time.sleep(PING_CACHE_TTL)
 
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind((listen_host, listen_port))
-    srv.listen(128)
-
-    while True:
-        conn, addr = srv.accept()
-        t = threading.Thread(
-            target=handle_client,
-            args=(conn, addr),
-            kwargs=dict(
-                manager=manager,
-                workers=workers,
-                user=user,
-                password=password,
-                db=db,
-                strategy=strategy,
-            ),
-            daemon=True,
-        )
+        t = threading.Thread(target=_background_refresher, daemon=True)
         t.start()
+        print("Background ping refresher started", flush=True)
+        print("======================================", flush=True)
+
+    app.run(host=listen_host, port=listen_port, threaded=True)
 
 
 if __name__ == "__main__":
