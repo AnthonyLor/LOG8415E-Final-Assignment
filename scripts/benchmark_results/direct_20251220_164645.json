@@ -1,0 +1,35 @@
+{
+  "strategy": "direct",
+  "timestamp": "2025-12-20T16:52:50.804812",
+  "configuration": {
+    "manager": "172.31.96.46",
+    "worker1": "172.31.96.74",
+    "worker2": "172.31.96.238"
+  },
+  "reads": {
+    "total": 1000,
+    "successful": 1000,
+    "failed": 0,
+    "distribution": {
+      "172.31.96.46": 1000
+    },
+    "response_times_ms": {
+      "min": 75.15788078308105,
+      "max": 233.95895957946777,
+      "avg": 84.59451246261597
+    }
+  },
+  "writes": {
+    "total": 1000,
+    "successful": 1000,
+    "failed": 0,
+    "distribution": {
+      "172.31.96.46": 1000
+    },
+    "response_times_ms": {
+      "min": 81.10690116882324,
+      "max": 366.3322925567627,
+      "avg": 92.14586782455444
+    }
+  }
+}

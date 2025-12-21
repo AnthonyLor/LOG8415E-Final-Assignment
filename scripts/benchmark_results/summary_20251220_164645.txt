@@ -1,0 +1,108 @@
+================================================================================
+PROXY BENCHMARK SUMMARY REPORT
+================================================================================
+
+Timestamp: 20251220_164645
+Total Strategies Tested: 3
+
+--------------------------------------------------------------------------------
+Strategy: CUSTOMIZED
+--------------------------------------------------------------------------------
+
+READ Requests:
+  Total:      1000
+  Successful: 1000
+  Failed:     0
+  Success Rate: 100.00%
+
+  Routing Distribution:
+    172.31.96.238: 822 requests (82.2%)
+    172.31.96.74: 178 requests (17.8%)
+
+  Response Times (ms):
+    Min: 74.33
+    Max: 242.63
+    Avg: 84.15
+
+WRITE Requests:
+  Total:      1000
+  Successful: 1000
+  Failed:     0
+  Success Rate: 100.00%
+
+  Routing Distribution:
+    172.31.96.46: 1000 requests (100.0%)
+
+  Response Times (ms):
+    Min: 81.30
+    Max: 136.59
+    Avg: 90.12
+
+--------------------------------------------------------------------------------
+Strategy: DIRECT
+--------------------------------------------------------------------------------
+
+READ Requests:
+  Total:      1000
+  Successful: 1000
+  Failed:     0
+  Success Rate: 100.00%
+
+  Routing Distribution:
+    172.31.96.46: 1000 requests (100.0%)
+
+  Response Times (ms):
+    Min: 75.16
+    Max: 233.96
+    Avg: 84.59
+
+WRITE Requests:
+  Total:      1000
+  Successful: 1000
+  Failed:     0
+  Success Rate: 100.00%
+
+  Routing Distribution:
+    172.31.96.46: 1000 requests (100.0%)
+
+  Response Times (ms):
+    Min: 81.11
+    Max: 366.33
+    Avg: 92.15
+
+--------------------------------------------------------------------------------
+Strategy: RANDOM
+--------------------------------------------------------------------------------
+
+READ Requests:
+  Total:      1000
+  Successful: 1000
+  Failed:     0
+  Success Rate: 100.00%
+
+  Routing Distribution:
+    172.31.96.238: 503 requests (50.3%)
+    172.31.96.74: 497 requests (49.7%)
+
+  Response Times (ms):
+    Min: 75.84
+    Max: 237.45
+    Avg: 84.07
+
+WRITE Requests:
+  Total:      1000
+  Successful: 1000
+  Failed:     0
+  Success Rate: 100.00%
+
+  Routing Distribution:
+    172.31.96.46: 1000 requests (100.0%)
+
+  Response Times (ms):
+    Min: 80.45
+    Max: 444.05
+    Avg: 93.13
+
+================================================================================
+END OF REPORT
+================================================================================
