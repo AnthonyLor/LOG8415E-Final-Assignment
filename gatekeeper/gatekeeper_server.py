@@ -42,7 +42,6 @@ PROXY_URL = f"http://{PROXY_HOST}:{PROXY_PORT}/query"
 # -----------------------------
 # SQL safety checks (heuristic)
 # -----------------------------
-# We keep this intentionally simple for the assignment:
 # - Only allow single statement
 # - Deny obvious destructive/admin/file functions
 # - Deny comment tokens commonly used in injection
@@ -157,7 +156,6 @@ def query() -> Response:
         return jsonify({"error": "Could not reach proxy", "details": str(e)}), 502
 
     # Return proxy response (preserve body + status + some headers)
-    # We preserve ROUTED_TO if proxy returns it.
     resp = Response(upstream.content, status=upstream.status_code)
     for h in ["Content-Type", "ROUTED_TO"]:
         if h in upstream.headers:

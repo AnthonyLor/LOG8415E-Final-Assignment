@@ -212,7 +212,6 @@ def main() -> None:
                         {"Name": "tag:Project", "Values": [project]},
                     ]
                 )["Subnets"]
-                # likely the one we created is named "<project>-private"
                 if subs:
                     # pick one with MapPublicIpOnLaunch False if possible
                     subs_sorted = sorted(subs, key=lambda s: (s.get("MapPublicIpOnLaunch", True), s["SubnetId"]))
