@@ -176,7 +176,7 @@ PROXY_IP="$1"
 ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "ubuntu@$PROXY_IP" bash -s <<'EOS'
 set -euo pipefail
 
-sudo tee /etc/systemd/system/log8415-proxy.service >/dev/null <<'UNIT'
+sudo tee /etc/systemd/system/log8415e-proxy.service >/dev/null <<'UNIT'
 [Unit]
 Description=LOG8415E HTTP Proxy Server
 After=network-online.target
@@ -196,13 +196,13 @@ WantedBy=multi-user.target
 UNIT
 
 sudo systemctl daemon-reload
-sudo systemctl enable log8415-proxy.service
-sudo systemctl restart log8415-proxy.service
+sudo systemctl enable log8415e-proxy.service
+sudo systemctl restart log8415e-proxy.service
 
 sleep 2
 
 echo "Proxy service status:"
-sudo systemctl --no-pager --full status log8415-proxy.service | head -n 20
+sudo systemctl --no-pager --full status log8415e-proxy.service | head -n 20
 EOS
 REMOTE
 
@@ -237,4 +237,4 @@ echo
 echo "Note: Strategy can be changed by:"
 echo "  1. SSH to proxy via gatekeeper"
 echo "  2. Edit /home/ubuntu/.env"
-echo "  3. Restart service: sudo systemctl restart log8415-proxy.service"
+echo "  3. Restart service: sudo systemctl restart log8415e-proxy.service"

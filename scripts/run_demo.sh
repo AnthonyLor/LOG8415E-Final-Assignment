@@ -23,7 +23,7 @@ if [ ! -f ".env" ]; then
   exit 1
 fi
 
-# Export env vars from .env (same behavior as your old assignment)
+# Export env vars from .env
 set -a
 source ".env"
 set +a
@@ -64,8 +64,24 @@ chmod +x "$SCRIPTS_DIR/deploy_gatekeeper.sh"
 "$SCRIPTS_DIR/deploy_gatekeeper.sh"
 
 echo "=============================="
-echo "STEP 6: Test Gatekeeper end-to-end"
+echo "STEP 6: Lockdown Proxy"
+echo "=============================="
+chmod +x "$SCRIPTS_DIR/lockdown_proxy.sh"
+"$SCRIPTS_DIR/lockdown_proxy.sh"
+
+echo "=============================="
+echo "STEP 7: Test Gatekeeper end-to-end"
 echo "=============================="
 chmod +x "$SCRIPTS_DIR/test_gatekeeper_e2e.sh"
 "$SCRIPTS_DIR/test_gatekeeper_e2e.sh"
+
+echo "=============================="
+echo "DEPLOYMENT COMPLETED SUCCESSFULLY!"
+echo "=============================="
+
+echo "=============================="
+echo "STEP 8: Benchmark"
+echo "=============================="
+chmod +x "$SCRIPTS_DIR/benchmark.sh"
+"$SCRIPTS_DIR/benchmark.sh"
 
