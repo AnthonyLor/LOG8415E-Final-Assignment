@@ -68,8 +68,7 @@ def run_mysql_query(host: str, user: str, password: str, db: str, sql: str) -> t
 
 
 def ping_ms(host: str) -> Optional[float]:
-    """Fast TCP-based probe to estimate latency to MySQL (port 3306) in ms.
-    This is much faster and avoids shelling out to `ping`."""
+    """Fast TCP-based probe to estimate latency to MySQL (port 3306)"""
     try:
         start = time.time()
         # short timeout; create_connection will raise on timeout/unreachable
@@ -81,7 +80,7 @@ def ping_ms(host: str) -> Optional[float]:
 
 
 def ping_all_workers_parallel(workers: List[str]) -> dict[str, Optional[float]]:
-    """Ping all workers in parallel to speed up the process."""
+    """Ping all workers in parallel"""
     results = {}
     threads = []
     
@@ -94,7 +93,7 @@ def ping_all_workers_parallel(workers: List[str]) -> dict[str, Optional[float]]:
         t.start()
         threads.append(t)
     
-    # Wait for all pings to complete (max 1.5s each)
+    # Wait for all pings to complete
     for t in threads:
         t.join(timeout=0.5)
     
@@ -111,9 +110,6 @@ def refresh_ping_cache(workers: List[str]):
     with PING_CACHE_LOCK:
         PING_CACHE = {w: ms for w, ms in results.items() if ms is not None}
         LAST_PING_TIME = time.time()
-        # keep a snapshot for debugging
-        # (avoid printing every refresh in production)
-        # print(f"[ping] refreshed: {PING_CACHE}")
 
 
 def pick_worker(strategy: str, workers: List[str]) -> str:
@@ -135,10 +131,8 @@ def pick_worker(strategy: str, workers: List[str]) -> str:
 
         if needs_refresh:
             if cache_empty:
-                # first-time / empty cache: block once so we have values
                 refresh_ping_cache(workers)
             else:
-                # otherwise refresh in background to avoid blocking requests
                 t = threading.Thread(target=refresh_ping_cache, args=(workers,), daemon=True)
                 t.start()
         
@@ -206,9 +200,9 @@ def query():
 
 def main():
     global MANAGER, WORKERS, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DB, STRATEGY
-    
-    listen_host = os.environ.get("PROXY_LISTEN_HOST", "0.0.0.0")
-    listen_port = int(os.environ.get("PROXY_PORT", "9000"))
+
+    listen_host = "0.0.0.0"
+    listen_port = 9000
 
     MANAGER = os.environ["MYSQL_MANAGER_IP"]
     workers_raw = os.environ.get("MYSQL_WORKERS_IPS", "")

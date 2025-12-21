@@ -53,7 +53,7 @@ DENY_PATTERNS = [
     r"--",            # inline comment
     r"/\*",           # block comment start
     r"\*/",           # block comment end
-    r";",             # multiple statements (we treat any semicolon as suspicious)
+    r";",             # multiple statements
     r"\bDROP\b",
     r"\bTRUNCATE\b",
     r"\bALTER\b",
@@ -90,11 +90,11 @@ def is_sql_safe(sql: str) -> Tuple[bool, str]:
         if re.search(pat, s, flags=re.IGNORECASE):
             return False, f"Blocked by rule: {pat}"
 
-    # Special case: DELETE without WHERE is often "delete all"
+    # DELETE without WHERE is often "delete all"
     if re.match(r"^\s*DELETE\b", s, flags=re.IGNORECASE) and re.search(r"\bWHERE\b", s, flags=re.IGNORECASE) is None:
         return False, "DELETE requires a WHERE clause."
 
-    # Special case: UPDATE without WHERE (can nuke everything)
+    # UPDATE without WHERE (can change all rows)
     if re.match(r"^\s*UPDATE\b", s, flags=re.IGNORECASE) and re.search(r"\bWHERE\b", s, flags=re.IGNORECASE) is None:
         return False, "UPDATE requires a WHERE clause."
 
@@ -106,7 +106,6 @@ def is_sql_safe(sql: str) -> Tuple[bool, str]:
 # -----------------------------
 def require_token() -> Tuple[bool, str]:
     if not AUTH_TOKEN:
-        # If you forgot to set it, fail closed.
         return False, "Server is missing GATEKEEPER_TOKEN configuration."
 
     provided = request.headers.get("X-Auth-Token", "").strip()
@@ -158,7 +157,7 @@ def query() -> Response:
         return jsonify({"error": "Could not reach proxy", "details": str(e)}), 502
 
     # Return proxy response (preserve body + status + some headers)
-    # We preserve ROUTED_TO if your proxy returns it.
+    # We preserve ROUTED_TO if proxy returns it.
     resp = Response(upstream.content, status=upstream.status_code)
     for h in ["Content-Type", "ROUTED_TO"]:
         if h in upstream.headers:

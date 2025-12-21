@@ -54,7 +54,7 @@ set -euo pipefail
 
 echo "Stopping and disabling unnecessary services..."
 
-# List of services to disable (if present)
+# List of services to disable
 SERVICES=(
   "snapd"
   "cups"

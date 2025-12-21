@@ -23,7 +23,7 @@ if [ ! -f ".env" ]; then
   exit 1
 fi
 
-# Export env vars from .env (same behavior as your old assignment)
+# Export env vars from .env
 set -a
 source ".env"
 set +a

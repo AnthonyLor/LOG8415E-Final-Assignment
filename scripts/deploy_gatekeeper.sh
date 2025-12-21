@@ -47,7 +47,7 @@ echo "=============================================="
 
 GK="ubuntu@${GK_PUBLIC_IP}"
 
-# SSH options as an array (safe with spaces in SSH_KEY_PATH)
+# SSH options as an array
 SSH_OPTS=(
   -i "$SSH_KEY_PATH"
   -o StrictHostKeyChecking=no
@@ -57,7 +57,6 @@ SSH_OPTS=(
   -o ServerAliveCountMax=3
 )
 
-# rsync needs a single string for -e, so we quote the key path safely.
 RSYNC_RSH="ssh -i '$(printf "%s" "$SSH_KEY_PATH" | sed "s/'/'\\\\''/g")' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15"
 
 echo "[1/6] Uploading gatekeeper/ to Gatekeeper instance..."
@@ -69,7 +68,6 @@ fi
 rsync -az --delete -e "$RSYNC_RSH" "$ROOT_DIR/gatekeeper/" "$GK:~/gatekeeper/"
 
 echo "[2/6] Write /home/ubuntu/.env on Gatekeeper (token + proxy target)..."
-# IMPORTANT: systemd loads EnvironmentFile=-/home/ubuntu/.env
 ssh "${SSH_OPTS[@]}" "$GK" bash -s -- "$GATEKEEPER_TOKEN" "$PROXY_IP" "$PROXY_PORT" <<'REMOTE'
 set -euo pipefail
 TOKEN="$1"

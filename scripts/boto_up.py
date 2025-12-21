@@ -21,12 +21,6 @@ Outputs:
 Required env:
 - KEY_NAME (existing EC2 key pair name)
 
-Optional env:
-- PROJECT_TAG (default "final_assignment")
-- SSH_CIDR (default "0.0.0.0/0")  # better: yourIP/32
-- GATEKEEPER_PORT (default 8080)
-- PROXY_PORT (default 9000)
-
 IMPORTANT:
 - NAT Gateway costs money while running. Remember to delete it in boto_down.py.
 """
@@ -84,7 +78,6 @@ def list_existing_subnet_networks(vpc_id: str) -> list[ipaddress.IPv4Network]:
     subs = ec2.describe_subnets(Filters=[{"Name": "vpc-id", "Values": [vpc_id]}])["Subnets"]
     nets: list[ipaddress.IPv4Network] = []
     for s in subs:
-        # Default VPC is IPv4; keep it simple for the assignment
         nets.append(ipaddress.ip_network(s["CidrBlock"]))
     return nets
 
@@ -92,12 +85,9 @@ def list_existing_subnet_networks(vpc_id: str) -> list[ipaddress.IPv4Network]:
 def pick_free_subnet_cidr(vpc_cidr: str, used_networks: list[ipaddress.IPv4Network], new_prefix: int = 24) -> str:
     """
     Pick an unused subnet CIDR inside the VPC CIDR.
-    IMPORTANT: we must avoid *overlaps*, not just exact string matches.
-    This fixes the 'InvalidSubnet.Conflict' errors.
     """
     vpc_net = ipaddress.ip_network(vpc_cidr)
 
-    # Iterate candidate /24s (or chosen prefix) inside the VPC CIDR
     for candidate in vpc_net.subnets(new_prefix=new_prefix):
         if all(not candidate.overlaps(u) for u in used_networks):
             return str(candidate)
@@ -117,7 +107,6 @@ def get_igw_id_for_vpc(vpc_id: str) -> str:
 def ensure_public_route(subnet_id: str, vpc_id: str, project: str) -> str:
     """
     Ensure the subnet has a route table associated that routes 0.0.0.0/0 -> IGW.
-    Default VPC usually already has this, but we enforce it safely.
 
     Returns: route_table_id
     """
@@ -149,11 +138,10 @@ def ensure_public_route(subnet_id: str, vpc_id: str, project: str) -> str:
         if code not in {"RouteAlreadyExists", "InvalidRoute.Duplicate"}:
             raise
 
-    # Ensure public subnet maps public IPs on launch (helpful for Gatekeeper)
+    # Ensure public subnet maps public IPs on launch
     try:
         ec2.modify_subnet_attribute(SubnetId=subnet_id, MapPublicIpOnLaunch={"Value": True})
     except ClientError:
-        # Not fatal; some org policies may prevent this
         pass
 
     return rt_id
@@ -391,10 +379,10 @@ def main() -> None:
     if not key_name:
         raise SystemExit("Please export KEY_NAME to an existing EC2 key pair name.")
 
-    project = os.environ.get("PROJECT_TAG", "final_assignment")
-    ssh_cidr = os.environ.get("SSH_CIDR", "0.0.0.0/0")
-    gatekeeper_port = int(os.environ.get("GATEKEEPER_PORT", "8080"))
-    proxy_port = int(os.environ.get("PROXY_PORT", "9000"))
+    project = "final_assignment"
+    ssh_cidr = "0.0.0.0/0"
+    gatekeeper_port = 8080
+    proxy_port = 9000
 
     print("[1/8] Default VPC...")
     vpc_id = get_default_vpc_id()

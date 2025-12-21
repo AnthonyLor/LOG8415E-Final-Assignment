@@ -57,7 +57,7 @@ if ! command -v curl >/dev/null 2>&1; then
   exit 1
 fi
 
-# Optional: show service status remotely (helps debugging)
+# Show service status remotely
 SSH_COMMON=(-i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
 echo "[0] Quick health check..."
 curl -fsS "${BASE_URL}/health" | sed 's/.*/ health: &/'
@@ -102,8 +102,6 @@ echo " READ ok"
 echo
 
 echo "[2] WRITE test (insert a row; should succeed)..."
-# Use a safe-ish actor_id: pick MAX+1 but cap at 65535 since actor.actor_id is SMALLINT in Sakila.
-# NOTE: No semicolons - gatekeeper blocks them!
 NEXT_ID_OUT="$(gk_query "SELECT LEAST(MAX(actor_id)+1,65535) AS next_id FROM sakila.actor")"
 NEXT_ID=$(echo "$NEXT_ID_OUT" | grep -oE '[0-9]+' | tail -n 1 | tr -d '\r')
 if [ -z "${NEXT_ID}" ]; then

@@ -52,7 +52,6 @@ def wait_nat_deleted(ec2, nat_id: str, timeout_sec: int = 600) -> None:
             if state == "deleted":
                 return
             if state == "failed":
-                # treat as terminal too (still may exist, but can't become available)
                 return
             if time.time() - start > timeout_sec:
                 print(f" Timeout waiting for NAT {nat_id} to delete (state={state}).")
@@ -81,7 +80,7 @@ def main() -> None:
     inv = safe_get_inventory(project)
     network = (inv or {}).get("network", {}) if inv else {}
 
-    # 1) Terminate instances by Project tag (safe & simple)
+    # 1) Terminate instances by Project tag
     print("Fetching instances...")
     resp = ec2.describe_instances(
         Filters=[
@@ -99,7 +98,6 @@ def main() -> None:
     else:
         print("No instances found to terminate.")
 
-    # Best-effort: find default VPC (we created resources inside it)
     vpcs = ec2.describe_vpcs(Filters=[{"Name": "isDefault", "Values": ["true"]}])["Vpcs"]
     vpc_id = vpcs[0]["VpcId"] if vpcs else None
     if not vpc_id:
@@ -107,7 +105,7 @@ def main() -> None:
     else:
         print(f"Default VPC: {vpc_id}")
 
-        # 2) Delete NAT gateway + release EIP allocation
+        #Delete NAT gateway + release EIP allocation
         nat_id = network.get("nat_gateway_id")
         eip_alloc_id = network.get("nat_eip_allocation_id")
 
@@ -120,10 +118,8 @@ def main() -> None:
                         {"Name": "tag:Project", "Values": [project]},
                     ]
                 )["NatGateways"]
-                # pick one (there should be only one)
                 if ngs:
                     nat_id = ngs[0]["NatGatewayId"]
-                    # try to extract allocation id
                     addrs = ngs[0].get("NatGatewayAddresses", [])
                     if addrs and not eip_alloc_id:
                         eip_alloc_id = addrs[0].get("AllocationId")
@@ -140,7 +136,6 @@ def main() -> None:
                 else:
                     print(f"      Could not delete NAT {nat_id}: {e}")
 
-            # NAT deletion is async
             wait_nat_deleted(ec2, nat_id)
             print("NAT delete requested/complete.")
 
@@ -156,7 +151,7 @@ def main() -> None:
                 else:
                     print(f"      Could not release EIP {eip_alloc_id}: {e}")
 
-        # 3) Delete private route table (and associations)
+        # 3) Delete private route table
         private_rt_id = network.get("private_route_table_id")
 
         # If inventory missing, discover RT by tag
@@ -168,7 +163,6 @@ def main() -> None:
                         {"Name": "tag:Project", "Values": [project]},
                     ]
                 )["RouteTables"]
-                # choose one that looks like our private RT (has a nat-gateway route)
                 for rt in rts:
                     for route in rt.get("Routes", []):
                         if route.get("NatGatewayId"):
@@ -184,7 +178,7 @@ def main() -> None:
             try:
                 rt = ec2.describe_route_tables(RouteTableIds=[private_rt_id])["RouteTables"][0]
 
-                # Disassociate any explicit subnet associations (can't delete RT while associated)
+                # Disassociate any explicit subnet associations
                 for assoc in rt.get("Associations", []):
                     assoc_id = assoc.get("RouteTableAssociationId")
                     # main association can't be disassociated
@@ -206,7 +200,7 @@ def main() -> None:
                 else:
                     print(f"      Could not delete route table {private_rt_id}: {e}")
 
-        # 4) Delete private subnet
+        #Delete private subnet
         private_subnet_id = network.get("private_subnet_id")
 
         # If inventory missing, discover subnet by tag
@@ -237,7 +231,7 @@ def main() -> None:
                 else:
                     print(f"      Could not delete subnet {private_subnet_id}: {e}")
 
-        # 5) Delete SGs created for this project (tagged Project=...)
+        # 5) Delete SGs created for this project
         print("Fetching security groups...")
         sgs = ec2.describe_security_groups(
             Filters=[
@@ -249,7 +243,7 @@ def main() -> None:
         if not sgs:
             print("No project security groups found to delete.")
         else:
-            # Best effort: delete non-default groups
+            # delete non-default groups
             for sg in sgs:
                 sg_id = sg["GroupId"]
                 sg_name = sg.get("GroupName", "")
@@ -261,7 +255,7 @@ def main() -> None:
                 except Exception as e:
                     print(f"Could not delete SG {sg_name} ({sg_id}): {e}")
 
-    # 6) Local cleanup (optional)
+    # 6) Local cleanup
     print("Cleaning up local files...")
     for p in [
         Path("scripts/inventory.json"),

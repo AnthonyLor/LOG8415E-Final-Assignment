@@ -36,7 +36,7 @@ if [ ! -f "$PROXY_SRC" ]; then
   exit 1
 fi
 
-# Extract IPs (no jq)
+# Extract IPs
 read -r GK_PUBLIC_IP PROXY_IP MANAGER_IP W1_IP W2_IP < <("$PYTHON_BIN" - <<PY
 import json
 with open("$INV") as f:

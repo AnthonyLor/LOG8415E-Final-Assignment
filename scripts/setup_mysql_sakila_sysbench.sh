@@ -125,8 +125,6 @@ EOS
 
 # -----------------------------
 # Manager: enable binlog + GTID + create repl user (mysql 8)
-# Also set require_secure_transport=OFF to avoid "Authentication requires secure connection"
-# (safe here because traffic stays inside your VPC; for production you'd use TLS instead)
 # -----------------------------
 configure_manager_replication() {
   local host="$1"
@@ -156,7 +154,6 @@ sudo grep -qE '^\s*require_secure_transport\s*=' "$CFG" || echo "require_secure_
 sudo systemctl restart mysql
 
 # Replication user:
-# Use mysql_native_password to avoid caching_sha2_password TLS requirement on some setups.
 sudo mysql -e "CREATE USER IF NOT EXISTS '${REPL_USER}'@'%' IDENTIFIED WITH mysql_native_password BY '${REPL_PASSWORD}';"
 sudo mysql -e "ALTER USER '${REPL_USER}'@'%' IDENTIFIED WITH mysql_native_password BY '${REPL_PASSWORD}';"
 sudo mysql -e "GRANT REPLICATION SLAVE ON *.* TO '${REPL_USER}'@'%';"
